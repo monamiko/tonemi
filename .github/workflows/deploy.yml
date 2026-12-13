@@ -33,7 +33,7 @@ jobs:
           m=json.loads(re.search(r'const audioMap=(\{.*?\});',s).group(1))
           def make(item):
               key,val=item
-              syll=key.split('/')[-1].replace('v','ü')
+              syll=key.split('/')[-1].replace('ü','v')
               out=p/val
               if out.suffix=='.wav':
                   subprocess.run(['espeak','-v','zh','-s','120','-w',str(out),syll],check=True,stderr=subprocess.DEVNULL)
@@ -44,18 +44,29 @@ jobs:
                   wav.unlink()
           with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
               list(ex.map(make,m.items()))
-          (p/'assets.json').write_text(json.dumps(list(m.values())))
+          extra=[]
+          for kind,variable,col in [('phrase','phraseData',1),('sandhi','sandhiData',0)]:
+              match=re.search(r'(?:const |,)'+variable+r'=(\[.*?\])(?=,\w+=|;)',s)
+              rows=json.loads(match.group(1))
+              for i,row in enumerate(rows):
+                  name=f'audio/{kind}-{i}.mp3'
+                  wav=p/'audio'/f'{kind}-{i}.tmp.wav'
+                  subprocess.run(['espeak','-v','zh','-s','135','-w',str(wav),row[col]],check=True)
+                  subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-y','-i',str(wav),'-codec:a','libmp3lame','-q:a','6',str(p/name)],check=True)
+                  wav.unlink()
+                  extra.append(name)
+          (p/'assets.json').write_text(json.dumps(list(m.values())+extra))
           for n in (192,512):
-              im=Image.new('RGB',(n,n),'#123e35')
+              im=Image.new('RGB',(n,n),'#305ff5')
               d=ImageDraw.Draw(im)
               d.line([(n*.15,n*.65),(n*.4,n*.65),(n*.65,n*.25),(n*.85,n*.4)],fill='#ffffff',width=n//15)
               im.save(p/f'icon-{n}.png')
-          manifest={'name':'성조한입 ToneMi 2.0','short_name':'ToneMi','start_url':'./index.html','scope':'./','display':'standalone','background_color':'#eff5f2','theme_color':'#123e35','icons':[{'src':f'icon-{n}.png','sizes':f'{n}x{n}','type':'image/png'} for n in (192,512)]}
+          manifest={'name':'성조한입 ToneMi','short_name':'ToneMi','start_url':'./index.html','scope':'./','display':'standalone','background_color':'#f3f6fb','theme_color':'#305ff5','icons':[{'src':f'icon-{n}.png','sizes':f'{n}x{n}','type':'image/png'} for n in (192,512)]}
           (p/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False))
           PY
           cat > site/sw.js <<'JS'
           const CACHE='tonemi-build-${{ github.sha }}';
-          self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);const files=await fetch('assets.json').then(r=>r.json());await c.addAll(['./','index.html','manifest.json','icon-192.png','icon-512.png','assets.json']);for(let i=0;i<files.length;i+=40)await c.addAll(files.slice(i,i+40));await self.skipWaiting()})()));
+          self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);const files=await fetch('assets.json').then(r=>r.json());await c.addAll(['./','index.html','manifest.json','icon-192.png','icon-512.png','assets.json']);for(let i=0;i<files.length;i+=40){await c.addAll(files.slice(i,i+40));for(const client of await self.clients.matchAll({includeUncontrolled:true}))client.postMessage({type:'cache-progress',done:Math.min(i+40,files.length),total:files.length})}await self.skipWaiting()})()));
           self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('tonemi-')&&k!==CACHE)await caches.delete(k);await self.clients.claim()})()));
           self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&new URL(e.request.url).origin===self.location.origin)e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request)))});
           JS
