@@ -2,7 +2,6 @@ name: Deploy ToneMi
 on:
   push:
     branches: [main]
-    paths: ['ToneMi_2_PWA.zip', '.github/workflows/deploy.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,11 +19,49 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/configure-pages@v5
-      - name: Extract application
+      - name: Install audio tools
+        run: sudo apt-get update && sudo apt-get install -y espeak ffmpeg python3-pil
+      - name: Build offline assets
         run: |
-          unzip -q ToneMi_2_PWA.zip -d site
-          test -f site/index.html
-          test -f site/sw.js
+          mkdir -p site/audio
+          cp index.html site/
+          python3 - <<'PY'
+          import json,re,subprocess,pathlib,concurrent.futures
+          from PIL import Image,ImageDraw
+          p=pathlib.Path('site')
+          s=(p/'index.html').read_text()
+          m=json.loads(re.search(r'const audioMap=(\{.*?\});',s).group(1))
+          def make(item):
+              key,val=item
+              syll=key.split('/')[-1].replace('v','ü')
+              out=p/val
+              if out.suffix=='.wav':
+                  subprocess.run(['espeak','-v','zh','-s','120','-w',str(out),syll],check=True,stderr=subprocess.DEVNULL)
+              else:
+                  wav=out.with_suffix('.tmp.wav')
+                  subprocess.run(['espeak','-v','zh','-s','120','-w',str(wav),syll],check=True,stderr=subprocess.DEVNULL)
+                  subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-y','-i',str(wav),'-codec:a','libmp3lame','-q:a','6',str(out)],check=True)
+                  wav.unlink()
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+              list(ex.map(make,m.items()))
+          (p/'assets.json').write_text(json.dumps(list(m.values())))
+          for n in (192,512):
+              im=Image.new('RGB',(n,n),'#123e35')
+              d=ImageDraw.Draw(im)
+              d.line([(n*.15,n*.65),(n*.4,n*.65),(n*.65,n*.25),(n*.85,n*.4)],fill='#ffffff',width=n//15)
+              im.save(p/f'icon-{n}.png')
+          manifest={'name':'성조한입 ToneMi 2.0','short_name':'ToneMi','start_url':'./index.html','scope':'./','display':'standalone','background_color':'#eff5f2','theme_color':'#123e35','icons':[{'src':f'icon-{n}.png','sizes':f'{n}x{n}','type':'image/png'} for n in (192,512)]}
+          (p/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False))
+          PY
+          cat > site/sw.js <<'JS'
+          const CACHE='tonemi-build-${{ github.sha }}';
+          self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);const files=await fetch('assets.json').then(r=>r.json());await c.addAll(['./','index.html','manifest.json','icon-192.png','icon-512.png','assets.json']);for(let i=0;i<files.length;i+=40)await c.addAll(files.slice(i,i+40));await self.skipWaiting()})()));
+          self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('tonemi-')&&k!==CACHE)await caches.delete(k);await self.clients.claim()})()));
+          self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&new URL(e.request.url).origin===self.location.origin)e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request)))});
+          JS
+          touch site/.nojekyll
+          test -s site/index.html
+          test -s site/sw.js
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
