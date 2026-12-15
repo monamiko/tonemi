@@ -69,7 +69,26 @@ jobs:
           const CACHE='tonemi-build-${{ github.sha }}';
           self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);const files=await fetch('assets.json').then(r=>r.json());await c.addAll(['./','index.html','manifest.json','icon-192.png','icon-512.png','assets.json']);for(let i=0;i<files.length;i+=40){await c.addAll(files.slice(i,i+40));for(const client of await self.clients.matchAll({includeUncontrolled:true}))client.postMessage({type:'cache-progress',done:Math.min(i+40,files.length),total:files.length})}await self.skipWaiting()})()));
           self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('tonemi-')&&k!==CACHE)await caches.delete(k);await self.clients.claim()})()));
-          self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&new URL(e.request.url).origin===self.location.origin)e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request)))});
+          const ROOT=new URL(self.registration.scope);
+          const INDEX=new URL('index.html',ROOT);
+          async function openApp(request){
+            try{
+              const response=await fetch(request,{cache:'no-cache'});
+              if(response.ok)return response;
+            }catch{}
+            const cache=await caches.open(CACHE);
+            return (await cache.match(INDEX.href))||Response.error();
+          }
+          self.addEventListener('fetch',event=>{
+            const request=event.request;
+            const url=new URL(request.url);
+            if(request.method!=='GET'||url.origin!==ROOT.origin)return;
+            if(request.mode==='navigate'&&(url.pathname===ROOT.pathname||url.pathname===INDEX.pathname)){
+              event.respondWith(openApp(request));
+              return;
+            }
+            event.respondWith(caches.match(request).then(response=>response||fetch(request)));
+          });
           JS
           touch site/.nojekyll
           test -s site/index.html
