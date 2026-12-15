@@ -209,4 +209,28 @@ function estimatePitch(buffer){const x=buffer.getChannelData(0),sr=buffer.sample
 async function analyzePitch(blob,t,epoch){let ctx;try{ctx=new (window.AudioContext||window.webkitAudioContext)();const buffer=await ctx.decodeAudioData(await blob.arrayBuffer());const hz=estimatePitch(buffer);if(epoch!==recordEpoch||tab!=='녹음')return;const msg=document.getElementById('pitchMsg');if(hz.length<5){msg.textContent='음높이를 충분히 추출하지 못했습니다. 더 조용한 곳에서 다시 말해 주세요.';return}const smooth=hz.map((v,i)=>{const a=hz.slice(Math.max(0,i-2),i+3).sort((a,b)=>a-b);return a[Math.floor(a.length/2)]});const sorted=[...smooth].sort((a,b)=>a-b),median=sorted[Math.floor(sorted.length/2)];const norm=smooth.map(v=>Math.min(.97,Math.max(.03,.5+Math.log2(v/median)*.9)));document.getElementById('pitchPlot').innerHTML=pitchSVG(norm,t);msg.textContent='추정 음높이 중앙값 '+Math.round(median)+' Hz · 유성 구간만 상대 높낮이로 표시합니다.'}catch(e){if(epoch===recordEpoch&&document.getElementById('pitchMsg'))document.getElementById('pitchMsg').textContent='이 브라우저에서는 녹음 분석이 어려울 수 있습니다.'}finally{if(ctx)ctx.close().catch(()=>{})}}
 async function record(){if(recordBusy)return;recordBusy=true;const epoch=++recordEpoch,t=selectedTone;stopSequence();const start=document.getElementById('recStart'),stop=document.getElementById('recStop');start.disabled=true;let timer;try{const media=await navigator.mediaDevices.getUserMedia({audio:true});if(epoch!==recordEpoch||tab!=='녹음'){media.getTracks().forEach(x=>x.stop());return}stream=media;const recorder=rec=new MediaRecorder(media),chunks=[];recorder.ondataavailable=e=>chunks.push(e.data);recorder.onstop=()=>{clearTimeout(timer);media.getTracks().forEach(x=>x.stop());recordBusy=false;if(epoch!==recordEpoch||tab!=='녹음'){const b=document.getElementById('recStart');if(b)b.disabled=false;return;}const blob=new Blob(chunks,{type:recorder.mimeType});if(recordURL)URL.revokeObjectURL(recordURL);recordURL=URL.createObjectURL(blob);document.getElementById('recorded').src=recordURL;start.disabled=false;stop.disabled=true;document.getElementById('pitchMsg').textContent='음높이 분석 중';analyzePitch(blob,t,epoch)};recorder.start();stop.disabled=false;document.getElementById('pitchMsg').textContent='녹음 중 · 최대 5초';timer=setTimeout(()=>{if(recorder.state==='recording')recorder.stop()},5000)}catch(e){recordBusy=false;if(stream)stream.getTracks().forEach(x=>x.stop());start.disabled=false;statusEl.textContent='마이크 권한 또는 브라우저 지원을 확인해 주세요.'}finally{if(epoch!==recordEpoch){recordBusy=false;const b=document.getElementById('recStart');if(b)b.disabled=false}}}
 function stopRec(){if(rec?.state==='recording')rec.stop()}
-async function updateApp(){try{let r=await navigator.serviceWorker.getRegistration();if(!r)throw Error();await r.update();statusEl.textContent='업데이트 확인 완료. 새 버전이 준비되면 페이지를 다시 불러옵니다.'}catch{statusEl.textContent='업데이트 확인은 HTTPS 배포 환경에서 가능합니다.'}}if('serviceWorker'in navigator&&location.protocol.startsWith('http')){navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='cache-progress'){statusEl.textContent='오프라인 음원 저장 '+Math.round(100*e.data.done/e.data.total)+'% ('+e.data.done+'/'+e.data.total+')'}});let hadController=!!navigator.serviceWorker.controller;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadController)location.reload();hadController=true});navigator.serviceWorker.register('sw.js').then(async r=>{statusEl.textContent='오프라인 학습팩 준비 중';await navigator.serviceWorker.ready;statusEl.textContent='오프라인 학습팩 활성화 완료 · 비행기 모드에서 재생을 확인하세요.';r.update().catch(()=>{})}).catch(()=>{statusEl.textContent='오프라인 저장 실패 · 인터넷 연결을 확인하세요.'})}save();render();</script></body></html>
+async function updateApp(){
+  const latest=new URL(location.href);
+  if(tab==='교재'){
+    const lesson=Object.hasOwn(apicalLessons,guideLabel)||Object.hasOwn(koreanVowelTips,guideLabel);
+    latest.searchParams.set('guide',guideView==='individual'&&lesson?guideLabel:'ko');
+  }
+  latest.searchParams.set('v',Date.now().toString());
+  statusEl.textContent='최신 화면 확인 중';
+  try{
+    const response=await fetch(latest,{cache:'no-store'});
+    if(!response.ok)throw Error();
+    location.replace(latest.href);
+  }catch{
+    statusEl.textContent='최신 화면에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.';
+  }
+}
+if('serviceWorker'in navigator&&location.protocol.startsWith('http')){navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='cache-progress'){statusEl.textContent='오프라인 음원 저장 '+Math.round(100*e.data.done/e.data.total)+'% ('+e.data.done+'/'+e.data.total+')'}});let hadController=!!navigator.serviceWorker.controller;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadController)location.reload();hadController=true});navigator.serviceWorker.register('sw.js').then(async r=>{statusEl.textContent='오프라인 학습팩 준비 중';await navigator.serviceWorker.ready;statusEl.textContent='오프라인 학습팩 활성화 완료 · 비행기 모드에서 재생을 확인하세요.';r.update().catch(()=>{})}).catch(()=>{statusEl.textContent='오프라인 저장 실패 · 인터넷 연결을 확인하세요.'})}const linkedGuide=new URLSearchParams(location.search).get('guide')?.toLowerCase();
+if(linkedGuide==='ko'){
+  tab='교재';
+}else if(Object.hasOwn(apicalLessons,linkedGuide)||Object.hasOwn(koreanVowelTips,linkedGuide)){
+  tab='교재';
+  guideView='individual';
+  guideLabel=linkedGuide;
+}
+save();render();</script></body></html>
