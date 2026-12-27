@@ -47,7 +47,7 @@ def main():
         url=f'http://127.0.0.1:{server.server_port}/tonemi/'
         try:
             with sync_playwright() as pw:
-                options={'args':['--no-sandbox']}
+                options={'args':['--no-sandbox','--autoplay-policy=no-user-gesture-required']}
                 if os.environ.get('CHROMIUM_PATH'): options['executable_path']=os.environ['CHROMIUM_PATH']
                 browser=pw.chromium.launch(**options)
                 context=browser.new_context(viewport={'width':390,'height':844})
