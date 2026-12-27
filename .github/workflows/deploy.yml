@@ -2,6 +2,8 @@ name: Deploy ToneMi
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   actions: read
@@ -12,7 +14,23 @@ concurrency:
   group: pages
   cancel-in-progress: false
 jobs:
+  offline-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          pip install playwright Pillow
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y ffmpeg
+      - name: Test interrupted download and offline playback
+        run: python tests/test_offline.py
   deploy:
+    needs: offline-test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -25,9 +43,9 @@ jobs:
       - name: Build offline assets
         run: |
           mkdir -p site/audio
-          cp index.html site/
+          cp index.html offline.js site/
           python3 - <<'PY'
-          import json,re,subprocess,pathlib,concurrent.futures
+          import json,re,subprocess,pathlib,concurrent.futures,hashlib,os
           from PIL import Image,ImageDraw
           p=pathlib.Path('site')
           s=(p/'index.html').read_text()
@@ -56,7 +74,16 @@ jobs:
                   subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-y','-i',str(wav),'-codec:a','libmp3lame','-q:a','6',str(p/name)],check=True)
                   wav.unlink()
                   extra.append(name)
-          (p/'assets.json').write_text(json.dumps(list(m.values())+extra))
+          assets=list(dict.fromkeys(list(m.values())+extra))
+          for name in assets:
+              assert (p/name).is_file() and (p/name).stat().st_size>0, name
+          (p/'assets.json').write_text(json.dumps(assets))
+          digest=hashlib.sha256()
+          for name in sorted(assets):
+              digest.update(name.encode())
+              digest.update(hashlib.sha256((p/name).read_bytes()).digest())
+          worker=pathlib.Path('sw.js').read_text()
+          (p/'sw.js').write_text(worker.replace('__TONEMI_RELEASE__',os.environ['GITHUB_SHA']).replace('__TONEMI_AUDIO_REV__',digest.hexdigest()[:24]))
           for n in (192,512):
               im=Image.new('RGB',(n,n),'#305ff5')
               d=ImageDraw.Draw(im)
@@ -65,34 +92,11 @@ jobs:
           manifest={'name':'성조한입 ToneMi','short_name':'ToneMi','start_url':'./index.html','scope':'./','display':'standalone','background_color':'#f3f6fb','theme_color':'#305ff5','icons':[{'src':f'icon-{n}.png','sizes':f'{n}x{n}','type':'image/png'} for n in (192,512)]}
           (p/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False))
           PY
-          cat > site/sw.js <<'JS'
-          const CACHE='tonemi-build-${{ github.sha }}';
-          self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);const files=await fetch('assets.json').then(r=>r.json());await c.addAll(['./','index.html','manifest.json','icon-192.png','icon-512.png','assets.json']);for(let i=0;i<files.length;i+=40){await c.addAll(files.slice(i,i+40));for(const client of await self.clients.matchAll({includeUncontrolled:true}))client.postMessage({type:'cache-progress',done:Math.min(i+40,files.length),total:files.length})}await self.skipWaiting()})()));
-          self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('tonemi-')&&k!==CACHE)await caches.delete(k);await self.clients.claim()})()));
-          const ROOT=new URL(self.registration.scope);
-          const INDEX=new URL('index.html',ROOT);
-          async function openApp(request){
-            try{
-              const response=await fetch(request,{cache:'no-cache'});
-              if(response.ok)return response;
-            }catch{}
-            const cache=await caches.open(CACHE);
-            return (await cache.match(INDEX.href))||Response.error();
-          }
-          self.addEventListener('fetch',event=>{
-            const request=event.request;
-            const url=new URL(request.url);
-            if(request.method!=='GET'||url.origin!==ROOT.origin)return;
-            if(request.mode==='navigate'&&(url.pathname===ROOT.pathname||url.pathname===INDEX.pathname)){
-              event.respondWith(openApp(request));
-              return;
-            }
-            event.respondWith(caches.match(request).then(response=>response||fetch(request)));
-          });
-          JS
           touch site/.nojekyll
           test -s site/index.html
           test -s site/sw.js
+          node --check site/sw.js
+          node --check site/offline.js
       - uses: actions/upload-pages-artifact@v4
         id: pages-artifact
         with:
